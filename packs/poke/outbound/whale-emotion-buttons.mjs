@@ -58,14 +58,68 @@ function diag(ctx, line) {
  * 每个情绪 → 三个按钮。
  * ★ 按钮是"**用户对鲸鱼娘**做什么"，不是鲸鱼娘自己的动作（用户不会鼓腮，但会戳戳脸）。
  */
+/** 每组按钮取几个（2026-11-15 主人要求：每情绪预备 12 个，随机抽 3） */
+const PICK_N = 3;
+
+// ★ 2026-11-15 主人要求（重要）：按钮必须是**群友对鲸鱼娘做的具体动作**，
+//   不能是"夸一句/说下去/解释一下"这类抽象祈使句 —— 那种点下去会变成命令 AI 做事，
+//   而不是"我对她做了什么"。所以整套换成物理动作，每个情绪 12 个，随机抽 3。
+// ★ 2026-11-15 主人两次校正后的口径：
+//   ① 祈使句**可以留**，条件是方向明确（"解释一下"=让鲸鱼娘解释，OK；"夸一句"谁夸谁不明确，砍）；
+//   ② 六组必须有区分度，不能每组都是摸摸头那一套；
+//   ③ 一半是群友对鲸鱼娘做的具体动作，一半是方向明确的互动指令。
+// ★ 2026-11-15 主人定稿口径：
+//   ① 按钮一律 **2~4 字**（QQ 按钮栏不宽，5 字就挤）；
+//   ② 祈使句可留，但"谁对谁"必须一眼清楚（"我夸你"可以，"夸一句"不行）；
+//   ③ 六组各自成体系，不重复堆"摸摸头"。
 const MOODS = {
-  happy: { buttons: ['摸摸头', '抱一抱', '喂白饭'] },
-  shy: { buttons: ['戳戳脸', '捏捏尾巴', '夸一句'] },
-  angry: { buttons: ['拍拍背', '递白饭', '认错了'] },
-  tender: { buttons: ['摸摸头', '陪一会儿', '递纸巾'] },
-  proud: { buttons: ['夸夸她', '记一功', '再来一次'] },
-  curious: { buttons: ['说下去', '给个提示', '换个话题'] },
+  happy: {
+    buttons: [
+      '摸摸头', '抱一抱', '喂白饭', '举高高', '击个掌', '递鱼干',
+      '揉呆毛', '捏尾巴', '摸摸鳍', '一起唱', '跳一段', '戳肚子',
+    ],
+  },
+  shy: {
+    buttons: [
+      '戳戳脸', '捏脸颊', '顺头发', '抱一下', '递纸巾', '理刘海',
+      '拉袖子', '捏爪子', '靠近点', '小声问', '脸红了', '戳肚子',
+    ],
+  },
+  angry: {
+    buttons: [
+      '拍拍背', '递白饭', '递纸巾', '揉呆毛', '挠下巴', '给颗糖',
+      '递鱼干', '抱一抱', '我认错', '气给我', '顺头发', '消消气',
+    ],
+  },
+  tender: {
+    buttons: [
+      '摸摸头', '抱一抱', '递纸巾', '盖毯子', '喂白饭', '递热水',
+      '唱首歌', '靠一会', '拍着睡', '顺头发', '捏爪子', '拍肩膀',
+    ],
+  },
+  proud: {
+    buttons: [
+      '摸摸头', '击个掌', '举高高', '递鱼干', '给颗糖', '拍拍背',
+      '我夸你', '再来段', '请吃饭', '给奖牌', '摸尾巴', '揉呆毛',
+    ],
+  },
+  curious: {
+    buttons: [
+      '解释下', '说下去', '举个例', '给提示', '换说法', '讲细节',
+      '继续挖', '我来猜', '摸摸头', '戳戳脸', '递杯水', '看那个',
+    ],
+  },
 };
+
+/** 从一组里随机抽 N 个（不重复，保持顺序随机） */
+function pickButtons(list, n = PICK_N) {
+  const a = Array.isArray(list) ? list.slice() : [];
+  for (let i = a.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [a[i], a[j]] = [a[j], a[i]];
+  }
+  return a.slice(0, Math.min(n, a.length));
+}
 
 /** 情感词库：只作为"锚点"，真正的极性由它前面的否定/程度结构决定 */
 const LEXICON = {
@@ -237,7 +291,28 @@ function keyboardOf(instructions) {
  *   `[RECALL]` / `[rf:xxx]` 同理。
  *   这些标记代表"这条消息要分段发（文本+图+撤回）"，我一个按钮不值得破坏它 ⇒ 直接放行。
  */
-const DIRECTIVE_RE = /\[(?:MEDIA|RECALL|rf)\b/i;
+/**
+ * **transport 会二次解析的指令标记** —— 带这些的正文一律不接管，交回原链路。
+ *
+ * ⚠️ 2026-11-15 第三次踩到同类问题（前两次是 [MEDIA:] 和 markdown 图）：
+ *   出站扩展如果把整条正文抢过来自己发（sendMarkdownWithKeyboard），
+ *   **transport 的 `parseOutbound` / 媒体上传 / TTS 就都被绕过了** ——
+ *   标记会原样显示在群里（实测：[语音合成] 一整段朗读文本直接打出来了）。
+ *
+ *   所以这里**不枚举"我见过的那几个"**，而是把"凡是 transport 要处理的标记"登记进来。
+ *   ★ 以后新增任何 `[xxx]` 形式的指令，**必须加到这张表**，否则又会被当文字发出去。
+ */
+const DIRECTIVE_TAGS = [
+  'MEDIA',        // 富媒体段：[MEDIA:image|路径]
+  'RECALL',       // 撤回指令
+  'rf',           // 引用回复：[rf:消息号]
+  '语音合成',      // TTS：[语音合成]…[/语音合成]
+  '语音',         // [语音: url]
+  '图片',         // [图片: url]（历史折叠格式的变体）
+  '引用',         // [引用: …]
+  '群聊的聊天记录', // 合并转发壳
+];
+const DIRECTIVE_RE = new RegExp('\\[(?:' + DIRECTIVE_TAGS.join('|') + ')[^\\]]*\\]', 'i');
 
 function hasDirectives(text) {
   return DIRECTIVE_RE.test(String(text ?? ''));
@@ -250,10 +325,84 @@ function alreadyHasKeyboard(ctx) {
   return raw.includes('"keyboard"') || raw.includes('inline_keyboard');
 }
 
+/**
+ * 发一张「正文 + 一排按钮」的卡片。成功返回 true。
+ *
+ * send / turnEnd **两处共用**（2026-11-29 抽出来的）：原来这段逻辑只写在 send 分支里，
+ * 而 turnEnd 也需要一模一样的发送，复制一份迟早会漂。
+ */
+async function sendButtonCard(ctx, text) {
+  const def = MOODS[pickMood(text)] ?? MOODS.curious;
+  const picked = pickButtons(def.buttons, PICK_N);
+  const keyboard = keyboardOf(picked);
+  // ⚠️ target 的真实字段名是 targetId（ReplyTarget），不是接口写的 peerId
+  const peerId = String(ctx?.target?.targetId ?? ctx?.target?.peerId ?? '');
+  const msgId = String(ctx?.target?.msgId ?? '');
+  const isGroup = String(ctx?.target?.scope ?? '') === 'group';
+
+  // 首选：sender 上现成的带键盘发送
+  if (typeof ctx?.sender?.sendMarkdownWithKeyboard === 'function' && ctx.target) {
+    try {
+      const r = await ctx.sender.sendMarkdownWithKeyboard(ctx.target, text, keyboard);
+      if (r !== false) return true;
+      diag(ctx, '[情绪按钮] sendMarkdownWithKeyboard 返回 false');
+    } catch (e) {
+      diag(ctx, '[情绪按钮] sendMarkdownWithKeyboard 抛错: ' + String(e?.message ?? e));
+    }
+  }
+  // 回落：官方 API 发 msg_type:2
+  if (peerId && typeof ctx?.apiCall === 'function') {
+    try {
+      const body = {
+        msg_type: 2,
+        markdown: { content: text },
+        keyboard,
+        ...(msgId ? { msg_id: msgId } : {}),
+        ...(isGroup ? {} : { content: text }),
+      };
+      const path = isGroup ? '/v2/groups/' + peerId + '/messages' : '/v2/users/' + peerId + '/messages';
+      const r = await ctx.apiCall('POST', path, body);
+      if (!(r && typeof r === 'object' && r.ok === false)) return true;
+      diag(ctx, '[情绪按钮] apiCall ok=false: ' + JSON.stringify(r).slice(0, 150));
+    } catch (e) {
+      diag(ctx, '[情绪按钮] apiCall 抛错: ' + String(e?.message ?? e));
+    }
+  }
+  diag(ctx, '[情绪按钮] 两条路都没发出去 peerId=' + peerId + ' hasApi=' + (typeof ctx.apiCall) + ' hasSenderKb=' + (typeof ctx.sender?.sendMarkdownWithKeyboard));
+  return false;
+}
+
 export default async function onOutbound(ctx, next) {
   const safeNext = typeof next === 'function' ? next : () => undefined;
 
   try {
+    // ══ ★★ 2026-11-29：**turnEnd 也要挂按钮** ══
+    //
+    // 为什么需要：像 `turn-once` 那种「回合末汇总」扩展，会在 send 阶段把中间正文块
+    // 全部 annihilate 掉（而 annihilate 会**终止整条链**），到 turnEnd 才 rewrite 出完整正文。
+    // 本扩展排在它后面 ⇒ send 阶段**一次都轮不到**（这就是"开了合并，按钮就没了"的原因）。
+    //
+    // 在 turnEnd 补一份：那个时刻 `ctx.text` 正是**合并后的整段正文**，正好给它挂按钮；
+    // 发完把文本清空（rewrite('')），内核见"改写后为空"就不会再发一条重复的纯文本。
+    if (ctx?.phase === 'turnEnd') {
+      const t = String(ctx?.text ?? '');
+      if (!t.trim()) return safeNext();
+      if (alreadyHasKeyboard(ctx)) return safeNext();
+      if (hasDirectives(t)) return safeNext();
+
+      const okT = await sendButtonCard(ctx, t);
+      if (okT) {
+        if (typeof ctx.rewrite === 'function') {
+          ctx.rewrite('');
+          diag(ctx, '[情绪按钮·turnEnd] 已发带按钮卡片，文本清空以避免重复');
+          return;
+        }
+        diag(ctx, '[情绪按钮·turnEnd] 卡片已发，但宿主不支持 rewrite，可能重复一条');
+        return safeNext();
+      }
+      return safeNext();
+    }
+
     // ① 只在正文发送前动手；只处理"她本人说的话"
     if (ctx?.phase !== 'send') return safeNext();
     if (ctx?.source !== 'assistant/message') return safeNext();
@@ -263,8 +412,6 @@ export default async function onOutbound(ctx, next) {
     // 带 MEDIA/RECALL/rf 这类协议标记 → 放行（接管会把标记当文字发出去）
     if (hasDirectives(text)) return safeNext();
 
-    const def = MOODS[pickMood(text)] ?? MOODS.curious;
-
     // ② transform：只做收尾（去掉尾部空白）。
     //    ⚠️ 必须同步返回；async 会被 flatMap 当消息本体，整条变空串（issue #62）
     let transformed = false;
@@ -273,44 +420,7 @@ export default async function onOutbound(ctx, next) {
     }
 
     // ③ 发「正文 + 一排按钮」的卡片，替换掉原来那条纯文本
-    const cardText = text;
-    const keyboard = keyboardOf(def.buttons);
-    // ⚠️ target 的真实字段名是 targetId（ReplyTarget），不是接口写的 peerId
-    const peerId = String(ctx?.target?.targetId ?? ctx?.target?.peerId ?? '');
-    const msgId = String(ctx?.target?.msgId ?? '');
-    const scope = String(ctx?.target?.scope ?? '');
-    const isGroup = scope === 'group';
-
-    let sent = false;
-    // 首选：sender 上现成的带键盘发送
-    if (typeof ctx.sender?.sendMarkdownWithKeyboard === 'function' && ctx.target) {
-      try {
-        const r = await ctx.sender.sendMarkdownWithKeyboard(ctx.target, cardText, keyboard);
-        sent = r !== false;
-        if (!sent) diag(ctx, '[情绪按钮] sendMarkdownWithKeyboard 返回 false');
-      } catch (e) {
-        diag(ctx, `[情绪按钮] sendMarkdownWithKeyboard 抛错: ${String(e?.message ?? e)}`);
-      }
-    }
-    // 回落：官方 API 发 msg_type:2
-    if (!sent && peerId && typeof ctx.apiCall === 'function') {
-      try {
-        const body = {
-          msg_type: 2,
-          markdown: { content: cardText },
-          keyboard,
-          ...(msgId ? { msg_id: msgId } : {}),
-          ...(isGroup ? {} : { content: cardText }),
-        };
-        const path = isGroup ? `/v2/groups/${peerId}/messages` : `/v2/users/${peerId}/messages`;
-        const r = await ctx.apiCall('POST', path, body);
-        sent = !(r && typeof r === 'object' && r.ok === false);
-        if (!sent) diag(ctx, `[情绪按钮] apiCall ok=false: ${JSON.stringify(r).slice(0, 150)}`);
-      } catch (e) {
-        diag(ctx, `[情绪按钮] apiCall 抛错: ${String(e?.message ?? e)}`);
-      }
-    }
-    if (!sent) diag(ctx, `[情绪按钮] 两条路都没发出去 peerId=${peerId} hasApi=${typeof ctx.apiCall} hasSenderKb=${typeof ctx.sender?.sendMarkdownWithKeyboard}`);
+    const sent = await sendButtonCard(ctx, text);
 
     if (sent) {
       // 卡片已带同样正文发出 ⇒ 原纯文本不要了（必须不调 next，否则重复一条）
@@ -324,7 +434,7 @@ export default async function onOutbound(ctx, next) {
     if (!transformed) diag(ctx, '[情绪按钮] 宿主不支持 transform，仅放行原文');
     return safeNext();
   } catch (e) {
-    diag(ctx, `[情绪按钮] 异常已忽略: ${String(e?.message ?? e)}`);
+    diag(ctx, '[情绪按钮] 异常已忽略: ' + String(e?.message ?? e));
     return safeNext();
   }
 }
