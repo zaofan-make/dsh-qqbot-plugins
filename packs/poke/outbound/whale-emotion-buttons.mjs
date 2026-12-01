@@ -452,6 +452,12 @@ export default async function onOutbound(ctx, next) {
     // 在 turnEnd 补一份：那个时刻 `ctx.text` 正是**合并后的整段正文**，正好给它挂按钮；
     // 发完把文本清空（rewrite('')），内核见"改写后为空"就不会再发一条重复的纯文本。
     if (ctx?.phase === 'turnEnd') {
+      // ★ 2026-12-01（子代理 B1）：**进 turnEnd 第一句就清本 key**，别放在后面。
+      //   `alreadySentThisTurn` 命中/无键时都会把 key 删干净，原来放在它之后那行是死代码；
+      //   而唯一能绕过它的早退就是下面这句 `!t.trim()` —— 那才是残留活下来的唯一窗口。
+      //   `ctx.turnId` 其实是 sessionKey（同会话每回合都一样），所以清理只能靠"进 turnEnd 就清"，
+      //   不能指望 TTL。
+      try { sentThisTurn.delete(turnKeyOf(ctx)); } catch { /* ignore */ }
       const t = String(ctx?.text ?? '');
       if (!t.trim()) return safeNext();
       // ★ 2026-12-01：send 阶段已经发过带按钮的卡片了 ⇒ 这一回合别再发第二条
@@ -460,10 +466,6 @@ export default async function onOutbound(ctx, next) {
         diag(ctx, '[情绪按钮·turnEnd] 本回合 send 阶段已发过卡片，跳过以免重复');
         return safeNext();
       }
-      // ★ 2026-12-01（子代理 B3）：**已进 turnEnd 就无条件清掉本 key**（不管上面命中与否）。
-      //   这样"上一回合 turnEnd 没走到（异常/取消）留下的残留"最多影响一次，不依赖 TTL 长短 ——
-      //   `ctx.turnId` 其实是 sessionKey、同会话每回合都一样，靠 TTL 兜底并不可靠。
-      try { sentThisTurn.delete(turnKeyOf(ctx)); } catch { /* ignore */ }
       if (alreadyHasKeyboard(ctx)) return safeNext();
       if (hasDirectives(t)) return safeNext();
 
