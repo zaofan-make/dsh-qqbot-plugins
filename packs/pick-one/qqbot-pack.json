@@ -3,7 +3,7 @@
   "author": "zaofan-make",
   "version": "1.0.0",
   "description": "纠结的时候让它替你在几个选项里挑一个：群里抽签、决定吃啥、选方案都能用。",
-  "homepage": "https://github.com/zaofan-make/dsh-qqbot-plugins/tree/main/packs/pick-one",
+  "homepage": "https://github.com/zaofan-make/dsh-qqbot-plugins",
   "tags": [
     "工具",
     "决定",
