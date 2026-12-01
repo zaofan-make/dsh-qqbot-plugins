@@ -3,7 +3,7 @@
   "author": "做早饭",
   "version": "1.0.0",
   "description": "演示：扩展放在独立目录里，按 tools/commands/ui 结构摆放；带一张界面卡片（需插件 v1.11.0+）",
-  "homepage": "https://github.com/zaofan-make/dsh-qqbot",
+  "homepage": "https://github.com/zaofan-make/dsh-qqbot-plugins",
   "tags": [
     "示例",
     "入门",
