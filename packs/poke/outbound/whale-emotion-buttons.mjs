@@ -86,11 +86,28 @@ function turnKeyOf(ctx) {
     + String(ctx?.target?.targetId ?? ctx?.target?.peerId ?? '');
 }
 
-/** 记一笔「本回合已发卡」；顺手清掉超过 5 分钟的陈旧项（防 Map 无界增长） */
+/**
+ * 标记的存活时间。
+ *
+ * ⚠️ 2026-12-01 一轮反复，把结论留在这里免得下一个人再试：
+ *
+ * · **不能短**（试过 30 秒，被子代理打回）：标记是在**每块正文的 send 阶段**刷新、turnEnd 才消费，
+ *   所以真正相关的间隔是「**最后一块正文发出去 → 回合真正结束**」。真机上这段经常远超 30 秒：
+ *   ① 模型在"文本 + 工具调用"同一条消息里出字后，工具要跑几分钟，之后不再出正文就直接 turnEnd；
+ *   ② turnEnd 钩子排在 `Promise.allSettled(pending)` 之后，前面压着慢的媒体/TTS 发送；
+ *   ③ 每个目标还有 500ms 的串行队列。
+ *   一旦超时，`alreadySentThisTurn` 返回 false ⇒ turnEnd 又发一张**同样正文**的卡片 ——
+ *   正是主人最初报的那个 bug。**"少一排按钮"比"重复一条消息"轻得多**，所以要偏保守。
+ *
+ * · 残留问题不靠 TTL 解决，靠 **turnEnd 分支无条件清 key**（见下面的 `alreadySentThisTurn` 调用处）。
+ */
+const SENT_TTL_MS = 5 * 60 * 1000;
+
+/** 记一笔「本回合已发卡」；顺手清掉过期的陈旧项（防 Map 无界增长） */
 function noteSent(ctx) {
   try {
     const now = Date.now();
-    for (const [k, at] of sentThisTurn) if (now - Number(at) > 5 * 60 * 1000) sentThisTurn.delete(k);
+    for (const [k, at] of sentThisTurn) if (now - Number(at) > SENT_TTL_MS) sentThisTurn.delete(k);
     sentThisTurn.set(turnKeyOf(ctx), now);
   } catch { /* 记不上也不能影响发消息 */ }
 }
@@ -101,7 +118,7 @@ function alreadySentThisTurn(ctx) {
   if (!at) return false;
   // 一次性消费：删掉，避免把下一回合也误判成"已发过"
   sentThisTurn.delete(turnKeyOf(ctx));
-  return Date.now() - Number(at) < 5 * 60 * 1000;
+  return Date.now() - Number(at) < SENT_TTL_MS;
 }
 
 /**
@@ -443,6 +460,10 @@ export default async function onOutbound(ctx, next) {
         diag(ctx, '[情绪按钮·turnEnd] 本回合 send 阶段已发过卡片，跳过以免重复');
         return safeNext();
       }
+      // ★ 2026-12-01（子代理 B3）：**已进 turnEnd 就无条件清掉本 key**（不管上面命中与否）。
+      //   这样"上一回合 turnEnd 没走到（异常/取消）留下的残留"最多影响一次，不依赖 TTL 长短 ——
+      //   `ctx.turnId` 其实是 sessionKey、同会话每回合都一样，靠 TTL 兜底并不可靠。
+      try { sentThisTurn.delete(turnKeyOf(ctx)); } catch { /* ignore */ }
       if (alreadyHasKeyboard(ctx)) return safeNext();
       if (hasDirectives(t)) return safeNext();
 
