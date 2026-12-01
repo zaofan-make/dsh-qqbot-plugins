@@ -452,14 +452,19 @@ export default async function onOutbound(ctx, next) {
     // 在 turnEnd 补一份：那个时刻 `ctx.text` 正是**合并后的整段正文**，正好给它挂按钮；
     // 发完把文本清空（rewrite('')），内核见"改写后为空"就不会再发一条重复的纯文本。
     if (ctx?.phase === 'turnEnd') {
-      // ★ 2026-12-01（子代理 B1）：**进 turnEnd 第一句就清本 key**，别放在后面。
-      //   `alreadySentThisTurn` 命中/无键时都会把 key 删干净，原来放在它之后那行是死代码；
-      //   而唯一能绕过它的早退就是下面这句 `!t.trim()` —— 那才是残留活下来的唯一窗口。
-      //   `ctx.turnId` 其实是 sessionKey（同会话每回合都一样），所以清理只能靠"进 turnEnd 就清"，
-      //   不能指望 TTL。
-      try { sentThisTurn.delete(turnKeyOf(ctx)); } catch { /* ignore */ }
       const t = String(ctx?.text ?? '');
-      if (!t.trim()) return safeNext();
+      // ★ 2026-12-01（子代理 A 档 blocker）：**清理只能放在这条早退里**，绝不能提到分支第一句！
+      //
+      //   踩过的坑：`alreadySentThisTurn()` 内部是"**有键就先删、再判新鲜度**"，
+      //   所以如果先无条件 delete，它必然拿到 undefined → 返回 false → turnEnd 照样发卡
+      //   ⇒ send 阶段一张 + turnEnd 一张 = **主人最初报的"重复两条"原样复现**。
+      //
+      //   真正需要补清理的只有这条 `!t.trim()` 早退 —— 它绕过了 alreadySentThisTurn，
+      //   是"断掉的回合把标记留到下一回合"的唯一窗口。命中路径内部已经删过了，别重复删。
+      if (!t.trim()) {
+        try { sentThisTurn.delete(turnKeyOf(ctx)); } catch { /* ignore */ }
+        return safeNext();
+      }
       // ★ 2026-12-01：send 阶段已经发过带按钮的卡片了 ⇒ 这一回合别再发第二条
       //   （不开 turn-once 时必然走这条路；开了的话 send 阶段轮不到本扩展，标记自然没有）
       if (alreadySentThisTurn(ctx)) {
