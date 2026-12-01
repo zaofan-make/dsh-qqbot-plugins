@@ -55,6 +55,56 @@ function diag(ctx, line) {
 }
 
 /**
+ * ★★ 2026-12-01（主人实测：关掉 turn-once 后**每条都重复发两条**）★★
+ *
+ * `sentThisTurn` = 「本回合已经在 send 阶段发过带按钮卡片了」的标记。
+ *
+ * ## 为什么必须记它
+ *
+ * 本扩展在 `send` 和 `turnEnd` **两个阶段都会发卡片**（turnEnd 那份是为了兼容
+ * `turn-once` 那种"回合末才汇总正文"的扩展）。问题出在**没开 turn-once 的时候**：
+ *
+ *   send   阶段：发卡片（第 1 条）+ `annihilate` 掉原文本
+ *   turnEnd 阶段：`ctx.text` 仍是内核记的原文（**跟 send 阶段发没发过卡毫无关系**）
+ *                ⇒ `alreadyHasKeyboard(ctx)` 查不到 ⇒ **又发一条**（第 2 条）
+ *
+ * 而开了 turn-once 时，send 阶段被它抢先 `annihilate`（链条终止），本扩展轮不到，
+ * 只剩 turnEnd 那一次 ⇒ **看起来是正常的**。所以这个 bug 的触发条件正好是"关掉 turn-once"。
+ *
+ * 实测证据：两条正文一字不差，但按钮不同（情绪判定跑了两遍）。
+ *
+ * key 用 `ctx.turnId`（宿主在 send 与 turnEnd 传的是同一个 sessionKey，两边能对上）。
+ */
+const sentThisTurn = new Map();
+
+/** 本回合的标识（send / turnEnd 两边必须算出同一个值） */
+function turnKeyOf(ctx) {
+  const t = String(ctx?.turnId ?? '');
+  if (t) return t;
+  // 兜底：宿主没给 turnId 时用"会话 + 目标"凑一个
+  return String(ctx?.sessionKey ?? ctx?.peerSessionId ?? '') + '::'
+    + String(ctx?.target?.targetId ?? ctx?.target?.peerId ?? '');
+}
+
+/** 记一笔「本回合已发卡」；顺手清掉超过 5 分钟的陈旧项（防 Map 无界增长） */
+function noteSent(ctx) {
+  try {
+    const now = Date.now();
+    for (const [k, at] of sentThisTurn) if (now - Number(at) > 5 * 60 * 1000) sentThisTurn.delete(k);
+    sentThisTurn.set(turnKeyOf(ctx), now);
+  } catch { /* 记不上也不能影响发消息 */ }
+}
+
+/** 本回合是否已经在 send 阶段发过卡（turnEnd 据此跳过） */
+function alreadySentThisTurn(ctx) {
+  const at = sentThisTurn.get(turnKeyOf(ctx));
+  if (!at) return false;
+  // 一次性消费：删掉，避免把下一回合也误判成"已发过"
+  sentThisTurn.delete(turnKeyOf(ctx));
+  return Date.now() - Number(at) < 5 * 60 * 1000;
+}
+
+/**
  * 每个情绪 → 三个按钮。
  * ★ 按钮是"**用户对鲸鱼娘**做什么"，不是鲸鱼娘自己的动作（用户不会鼓腮，但会戳戳脸）。
  */
@@ -387,6 +437,12 @@ export default async function onOutbound(ctx, next) {
     if (ctx?.phase === 'turnEnd') {
       const t = String(ctx?.text ?? '');
       if (!t.trim()) return safeNext();
+      // ★ 2026-12-01：send 阶段已经发过带按钮的卡片了 ⇒ 这一回合别再发第二条
+      //   （不开 turn-once 时必然走这条路；开了的话 send 阶段轮不到本扩展，标记自然没有）
+      if (alreadySentThisTurn(ctx)) {
+        diag(ctx, '[情绪按钮·turnEnd] 本回合 send 阶段已发过卡片，跳过以免重复');
+        return safeNext();
+      }
       if (alreadyHasKeyboard(ctx)) return safeNext();
       if (hasDirectives(t)) return safeNext();
 
@@ -425,7 +481,12 @@ export default async function onOutbound(ctx, next) {
     if (sent) {
       // 卡片已带同样正文发出 ⇒ 原纯文本不要了（必须不调 next，否则重复一条）
       const ok = typeof ctx.annihilate === 'function' ? ctx.annihilate('已改为带情绪按钮的卡片') : false;
-      if (ok) return;
+      if (ok) {
+        // ★ 2026-12-01：记「本回合已发卡」，让 turnEnd 阶段别再发第二条
+        //   （不开 turn-once 时 turnEnd 仍会拿到原文 ⇒ 以前必然重复）
+        noteSent(ctx);
+        return;
+      }
       diag(ctx, '[情绪按钮] 消灭原文本被拒，跳过按钮卡片（避免两条）');
       return safeNext();
     }
