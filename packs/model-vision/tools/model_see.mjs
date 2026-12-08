@@ -283,8 +283,16 @@ function readCfg(env) {
     try {
       const root = String(env?.dataRoot || env?.manager?.dataRoot || env?.cwd || '').trim();
       if (root) {
-        const f = join(root, '.qqbot-extensions', '.state', 'ext-config', `${PACK_ID}.json`);
-        if (existsSync(f)) cfg = JSON.parse(readFileSync(f, 'utf8')) || {};
+        // ★ 2026-12-08（实测 + 用户报）：**面板存的名字和包名对不上**。
+        //   面板按**工具文件名**落盘（`model_see.json`），而这里的 PACK_ID 写的是 `model-vision`
+        //   ⇒ 兜底读盘永远 miss，面板填了值也当作没配（表现为「不知道 provider 的地址」）。
+        //   两个名字都试，谁先存在用谁。
+        for (const name of [PACK_ID, 'model_see']) {
+          const f = join(root, '.qqbot-extensions', '.state', 'ext-config', `${name}.json`);
+          if (!existsSync(f)) continue;
+          cfg = JSON.parse(readFileSync(f, 'utf8')) || {};
+          break;
+        }
       }
     } catch { /* ignore */ }
   }
