@@ -40,18 +40,28 @@
 
 export const name = 'whale-emotion-buttons';
 
-import { appendFileSync, mkdirSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, renameSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 
-// ── 落盘诊断（ctx.note 不可用，只能自己写）──────────────────────────────────
+// ── 落盘诊断（ctx.note 不可用，只能自己写；>2MB 自动轮转）────────────────────
 function diag(ctx, line) {
   try {
     const root = String(ctx?.dataRoot ?? '');
     if (!root) return;
     const dir = join(root, '.qqbot');
     mkdirSync(dir, { recursive: true });
-    appendFileSync(join(dir, 'outbound-emotion-diag.log'), `${new Date().toISOString()} ${line}\n`, 'utf8');
+    const p = join(dir, 'outbound-emotion-diag.log');
+    try { if (existsSync(p) && statSync(p).size > 2 * 1024 * 1024) renameSync(p, p + '.1'); } catch { /* ignore */ }
+    appendFileSync(p, `${new Date().toISOString()} ${line}\n`, 'utf8');
   } catch { /* 诊断失败绝不影响主链 */ }
+}
+
+/** 进程内单调递增的 msg_seq（高位起步，避开 SDK 1..N 撞号；供旧版插件回落 API 路径使用） */
+let _seq = 300000 + Math.floor(Math.random() * 500000);
+function nextMsgSeq() {
+  _seq += 1;
+  if (_seq > 2000000000) _seq = 300000 + Math.floor(Math.random() * 500000);
+  return _seq;
 }
 
 /**
@@ -385,23 +395,45 @@ function hasDirectives(text) {
   return DIRECTIVE_RE.test(String(text ?? ''));
 }
 
-/** 正文里已经带按钮/键盘标记就不重复挂 */
+/** 正文里已经带按钮/键盘标记或已有装饰键盘就不重复挂 */
 function alreadyHasKeyboard(ctx) {
+  if (ctx?.decorations?.keyboard !== undefined) return true;
   if (ctx.kind === 'card' || ctx.kind === 'markdown') return true;
   const raw = JSON.stringify(ctx.segments ?? []);
   return raw.includes('"keyboard"') || raw.includes('inline_keyboard');
 }
 
+function buildKeyboard(text) {
+  const def = MOODS[pickMood(text)] ?? MOODS.curious;
+  return keyboardOf(pickButtons(def.buttons, PICK_N));
+}
+
 /**
- * 发一张「正文 + 一排按钮」的卡片。成功返回 true。
- *
- * send / turnEnd **两处共用**（2026-11-29 抽出来的）：原来这段逻辑只写在 send 分支里，
- * 而 turnEnd 也需要一模一样的发送，复制一份迟早会漂。
+ * 旧版插件回落：发一张「正文 + 一排按钮」的卡片。成功返回 true。
+ * 同时支持 `globalThis[Symbol.for('im-qqbot.card-decorators')]` 协作钩子（供旧版插件下与自动建议气泡同发）。
  */
 async function sendButtonCard(ctx, text) {
-  const def = MOODS[pickMood(text)] ?? MOODS.curious;
-  const picked = pickButtons(def.buttons, PICK_N);
-  const keyboard = keyboardOf(picked);
+  const origText = text;
+  try {
+    const reg = globalThis[Symbol.for('im-qqbot.card-decorators')];
+    if (Array.isArray(reg)) {
+      for (const dec of reg) {
+        if (!dec || typeof dec.beforeSend !== 'function') continue;
+        try {
+          const r = await dec.beforeSend({ ctx, text, buildKeyboard });
+          if (r === true) return true;
+          if (typeof r === 'string') text = r;
+        } catch (e) {
+          diag(ctx, '[情绪按钮·decorator] ' + String(e?.message ?? e));
+        }
+      }
+    }
+  } catch { /* 钩子失败绝不影响原版发送 */ }
+  if (text !== origText && typeof ctx?.rewrite === 'function') {
+    try { ctx.rewrite(text); } catch { /* ignore */ }
+  }
+
+  const keyboard = buildKeyboard(text);
   // ⚠️ target 的真实字段名是 targetId（ReplyTarget），不是接口写的 peerId
   const peerId = String(ctx?.target?.targetId ?? ctx?.target?.peerId ?? '');
   const msgId = String(ctx?.target?.msgId ?? '');
@@ -417,17 +449,19 @@ async function sendButtonCard(ctx, text) {
       diag(ctx, '[情绪按钮] sendMarkdownWithKeyboard 抛错: ' + String(e?.message ?? e));
     }
   }
-  // 回落：官方 API 发 msg_type:2
+  // 回落：官方 API 发 msg_type:2（带递增 msg_seq 避免撞号）
   if (peerId && typeof ctx?.apiCall === 'function') {
     try {
       const body = {
         msg_type: 2,
         markdown: { content: text },
         keyboard,
-        ...(msgId ? { msg_id: msgId } : {}),
+        ...(msgId ? { msg_id: msgId, msg_seq: nextMsgSeq() } : {}),
         ...(isGroup ? {} : { content: text }),
       };
-      const path = isGroup ? '/v2/groups/' + peerId + '/messages' : '/v2/users/' + peerId + '/messages';
+      const path = isGroup
+        ? '/v2/groups/' + encodeURIComponent(peerId) + '/messages'
+        : '/v2/users/' + encodeURIComponent(peerId) + '/messages';
       const r = await ctx.apiCall('POST', path, body);
       if (!(r && typeof r === 'object' && r.ok === false)) return true;
       diag(ctx, '[情绪按钮] apiCall ok=false: ' + JSON.stringify(r).slice(0, 150));
@@ -443,30 +477,30 @@ export default async function onOutbound(ctx, next) {
   const safeNext = typeof next === 'function' ? next : () => undefined;
 
   try {
-    // ══ ★★ 2026-11-29：**turnEnd 也要挂按钮** ══
-    //
-    // 为什么需要：像 `turn-once` 那种「回合末汇总」扩展，会在 send 阶段把中间正文块
-    // 全部 annihilate 掉（而 annihilate 会**终止整条链**），到 turnEnd 才 rewrite 出完整正文。
-    // 本扩展排在它后面 ⇒ send 阶段**一次都轮不到**（这就是"开了合并，按钮就没了"的原因）。
-    //
-    // 在 turnEnd 补一份：那个时刻 `ctx.text` 正是**合并后的整段正文**，正好给它挂按钮；
-    // 发完把文本清空（rewrite('')），内核见"改写后为空"就不会再发一条重复的纯文本。
+    // ══ ① 新版插件路径（v2 一等公民装饰槽位：不 annihilate、不抢发、可与自动建议/TTS/表情包等任意扩展共存）══
+    if (typeof ctx?.setKeyboard === 'function') {
+      if (ctx?.phase !== 'send') return safeNext();
+      if (ctx?.source !== 'assistant/message') return safeNext();
+      if (ctx?.silenced === true) return safeNext();
+      const text = String(ctx?.text ?? '');
+      if (!text.trim()) return safeNext();
+      if (alreadyHasKeyboard(ctx)) return safeNext();
+      if (hasDirectives(text)) return safeNext();
+      if (typeof ctx.transform === 'function') {
+        ctx.transform((m) => ({ ...m, text: String(m.text ?? '').trimEnd() }));
+      }
+      ctx.setKeyboard(buildKeyboard(text));
+      return safeNext();
+    }
+
+    // ══ ② 旧版插件兼容路径（无 ctx.setKeyboard）：保留原版 send + turnEnd 去重与 card-decorators 协作 ══
     if (ctx?.phase === 'turnEnd') {
       const t = String(ctx?.text ?? '');
-      // ★ 2026-12-01（子代理 A 档 blocker）：**清理只能放在这条早退里**，绝不能提到分支第一句！
-      //
-      //   踩过的坑：`alreadySentThisTurn()` 内部是"**有键就先删、再判新鲜度**"，
-      //   所以如果先无条件 delete，它必然拿到 undefined → 返回 false → turnEnd 照样发卡
-      //   ⇒ send 阶段一张 + turnEnd 一张 = **主人最初报的"重复两条"原样复现**。
-      //
-      //   真正需要补清理的只有这条 `!t.trim()` 早退 —— 它绕过了 alreadySentThisTurn，
-      //   是"断掉的回合把标记留到下一回合"的唯一窗口。命中路径内部已经删过了，别重复删。
+      // ★ 2026-12-01（子代理 A 档 blocker）：清理只能放在这条早退里，绝不能提到分支第一句！
       if (!t.trim()) {
         try { sentThisTurn.delete(turnKeyOf(ctx)); } catch { /* ignore */ }
         return safeNext();
       }
-      // ★ 2026-12-01：send 阶段已经发过带按钮的卡片了 ⇒ 这一回合别再发第二条
-      //   （不开 turn-once 时必然走这条路；开了的话 send 阶段轮不到本扩展，标记自然没有）
       if (alreadySentThisTurn(ctx)) {
         diag(ctx, '[情绪按钮·turnEnd] 本回合 send 阶段已发过卡片，跳过以免重复');
         return safeNext();
@@ -487,31 +521,22 @@ export default async function onOutbound(ctx, next) {
       return safeNext();
     }
 
-    // ① 只在正文发送前动手；只处理"她本人说的话"
     if (ctx?.phase !== 'send') return safeNext();
     if (ctx?.source !== 'assistant/message') return safeNext();
     const text = String(ctx?.text ?? '');
     if (!text.trim()) return safeNext();
     if (alreadyHasKeyboard(ctx)) return safeNext();
-    // 带 MEDIA/RECALL/rf 这类协议标记 → 放行（接管会把标记当文字发出去）
     if (hasDirectives(text)) return safeNext();
 
-    // ② transform：只做收尾（去掉尾部空白）。
-    //    ⚠️ 必须同步返回；async 会被 flatMap 当消息本体，整条变空串（issue #62）
     let transformed = false;
     if (typeof ctx.transform === 'function') {
       transformed = ctx.transform((m) => ({ ...m, text: String(m.text ?? '').trimEnd() }));
     }
 
-    // ③ 发「正文 + 一排按钮」的卡片，替换掉原来那条纯文本
     const sent = await sendButtonCard(ctx, text);
-
     if (sent) {
-      // 卡片已带同样正文发出 ⇒ 原纯文本不要了（必须不调 next，否则重复一条）
       const ok = typeof ctx.annihilate === 'function' ? ctx.annihilate('已改为带情绪按钮的卡片') : false;
       if (ok) {
-        // ★ 2026-12-01：记「本回合已发卡」，让 turnEnd 阶段别再发第二条
-        //   （不开 turn-once 时 turnEnd 仍会拿到原文 ⇒ 以前必然重复）
         noteSent(ctx);
         return;
       }

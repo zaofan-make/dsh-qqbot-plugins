@@ -1,6 +1,6 @@
 {
   "version": 3,
-  "updated": "2026-12-08",
+  "updated": "2026-12-19",
   "note": "本文件由 .github/workflows/build-index.yml 自动生成，请勿手改；新增插件只要在 packs/ 下建目录。",
   "plugins": [
     {
@@ -27,13 +27,13 @@
         "tools"
       ],
       "files": [
-        "README.md",
         "commands/扒b站.mjs",
         "cover.png",
         "lib/bili_current.mjs",
         "lib/bili_queue.mjs",
         "lib/bili_worker.mjs",
         "qqbot-pack.json",
+        "README.md",
         "tools/bili_fetch.mjs",
         "tools/bili_grab.mjs",
         "tools/bili_share.mjs"
@@ -66,12 +66,12 @@
         "tools"
       ],
       "files": [
-        "README.md",
         "cover.png",
         "lib/dskit-api.mjs",
         "lib/dskit-config-v5.mjs",
         "outbound/dskit-tts.mjs",
         "qqbot-pack.json",
+        "README.md",
         "tools/dskit_asr.mjs",
         "tools/dskit_ocr.mjs",
         "tools/dskit_readurl.mjs",
@@ -132,9 +132,9 @@
         "tools"
       ],
       "files": [
-        "README.md",
         "cover.png",
         "qqbot-pack.json",
+        "README.md",
         "tools/model_see.mjs"
       ],
       "homepage": "https://github.com/zaofan-make/dsh-qqbot-plugins",
@@ -170,9 +170,9 @@
       "id": "poke",
       "name": "戳一戳？",
       "author": "做早饭",
-      "version": "1.0.1",
+      "version": "1.1.0",
       "minPluginVersion": "1.13.39",
-      "description": "她每次说话都自动在底部挂一排「戳一戳」按钮：按正文情绪匹配（摸摸头/戳戳脸/递白饭…），按钮是指令型，点了只把你和动作名填进输入框（如 @bot 摸摸头），你自己决定发不发——不触发回调、不需要后端。情绪判别用结构规则：先剥语气词，再看否定词奇偶作用域、程度副词分级、转折后加权，避免把「哼」「啦」「喵」这类口头禅误判成生气。已经带按钮/卡片的消息不会重复挂。",
+      "description": "每次说话自动在底部挂一排「戳一戳」情绪按钮：按正文情绪匹配（摸摸头/戳戳脸/递白饭…），按钮是指令型，点了只把你和动作名填进输入框，不触发回调、不需要后端。情绪判别用结构规则（否定词作用域/程度副词/转折加权），避免误判语气词。新旧插件双模自适应：新版插件通过一等公民装饰槽位 ctx.setKeyboard 挂载，可与自动建议气泡、TTS、表情包等任意出站扩展和平共存；旧版插件自动回退兼容模式。",
       "repo": "zaofan-make/dsh-qqbot-plugins",
       "path": "packs/poke",
       "tags": [
@@ -215,7 +215,6 @@
         "tools"
       ],
       "files": [
-        "README.md",
         "commands/companion-id.mjs",
         "commands/companion.mjs",
         "cover.png",
@@ -225,6 +224,7 @@
         "lib/transport.mjs",
         "preview.png",
         "qqbot-pack.json",
+        "README.md",
         "tools/companion_manage.mjs"
       ],
       "homepage": "https://github.com/zaofan-make/dsh-qqbot-plugins",
@@ -251,11 +251,11 @@
         "tools"
       ],
       "files": [
-        "README.md",
         "commands/头像.mjs",
         "cover.png",
         "lib/avatar.mjs",
         "qqbot-pack.json",
+        "README.md",
         "tools/qq_avatar.mjs"
       ],
       "homepage": "https://github.com/zaofan-make/dsh-qqbot-plugins",
@@ -308,7 +308,6 @@
         "tools"
       ],
       "files": [
-        "README.md",
         "commands/tts.mjs",
         "cover.png",
         "docs/01-open-tts-model.png",
@@ -317,10 +316,41 @@
         "lib/voices.mjs",
         "outbound/volcengintts.mjs",
         "qqbot-pack.json",
+        "README.md",
         "tools/tts_voice.mjs"
       ],
       "homepage": "https://github.com/zaofan-make/dsh-qqbot-plugins",
       "cover": "https://cdn.jsdelivr.net/gh/zaofan-make/dsh-qqbot-plugins@main/packs/volcengintts/cover.png"
+    },
+    {
+      "id": "whale-choice-suggest",
+      "name": "自动建议气泡 · 选项分支",
+      "author": "做早饭",
+      "version": "1.1.0",
+      "minPluginVersion": "1.13.43",
+      "description": "私聊(c2c)专属的 QQ 自动建议 suggest_prompt 气泡（新旧插件双模自适应）：① 在正文里写 [建议]选项[/建议]，一个标记=一个气泡（最多3个、每个≤20字），标记自动从正文剥掉；② 也可打开 API 自动生成 1~3 个选项（默认关，用当前会话模型的 OpenAI 兼容接口、自动关思考，系统提示词可自由改）。新版插件直接走一等公民装饰槽位，可与情绪按钮/TTS/表情包等任意出站扩展和平共存；旧版插件自动回退兼容模式。附占位工具 auto_suggest_guide（正文标记用法 + 教 AI 写出站扩展）。",
+      "repo": "zaofan-make/dsh-qqbot-plugins",
+      "path": "packs/whale-choice-suggest",
+      "tags": [
+        "自动建议",
+        "suggest_prompt",
+        "气泡",
+        "选项",
+        "galgame",
+        "出站扩展",
+        "扩展包"
+      ],
+      "kinds": [
+        "outbound",
+        "tools"
+      ],
+      "files": [
+        "outbound/whale-choice-suggest.mjs",
+        "qqbot-pack.json",
+        "README.md",
+        "tools/auto_suggest_guide.mjs"
+      ],
+      "homepage": "https://github.com/zaofan-make/dsh-qqbot-plugins"
     }
   ]
 }
